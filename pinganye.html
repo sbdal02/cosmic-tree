@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>平安夜快乐</title>
+    <style>
+      * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: #050b24;
+        font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+        color: #fff;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: manipulation;
+        cursor: pointer;
+      }
+      #scene { position: fixed; inset: 0; display: block; }
+      .caption {
+        position: fixed;
+        left: 0; right: 0;
+        bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 7vh);
+        text-align: center;
+        padding: 0 24px;
+        pointer-events: none;
+      }
+      .title {
+        margin: 0;
+        font-size: clamp(26px, 7.2vw, 44px);
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        line-height: 1.35;
+        text-shadow: 0 2px 18px rgba(90, 140, 255, 0.55), 0 1px 4px rgba(0, 0, 0, 0.6);
+        transition: opacity 0.45s ease, transform 0.45s ease;
+      }
+      .title.long { font-size: clamp(18px, 5vw, 34px); letter-spacing: 0.02em; }
+      .title.fading { opacity: 0; transform: translateY(10px); }
+      .hint {
+        display: inline-block;
+        margin-top: 16px;
+        padding: 8px 20px;
+        min-height: 36px;
+        font-size: clamp(13px, 3.6vw, 16px);
+        letter-spacing: 0.14em;
+        color: rgba(220, 232, 255, 0.92);
+        background: rgba(120, 160, 255, 0.12);
+        border: 1px solid rgba(170, 200, 255, 0.35);
+        border-radius: 999px;
+        backdrop-filter: blur(4px);
+        animation: breathe 2.2s ease-in-out infinite;
+        transition: opacity 0.45s ease;
+      }
+      .hint.fading { opacity: 0; }
+      @keyframes breathe {
+        0%, 100% { transform: scale(1); opacity: 0.75; }
+        50% { transform: scale(1.05); opacity: 1; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .hint { animation: none; }
+        .title, .hint { transition: none; }
+      }
+    </style>
+  </head>
+  <body role="button" tabindex="0" aria-label="点一下屏幕，圣诞树会变成粒子爱心，再点一下变回来">
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <div class="caption">
+      <h1 class="title" id="title">平安夜快乐 🎄</h1>
+      <span class="hint" id="hint">点一下屏幕</span>
+    </div>
+
+    <script>
+      (function () {
+        "use strict";
+        var canvas = document.getElementById("scene");
+        var ctx = canvas.getContext("2d");
+        var titleEl = document.getElementById("title");
+        var hintEl = document.getElementById("hint");
+        var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+        var W = 0, H = 0, DPR = 1, CX = 0, CY = 0, SCALE = 0;
+        function resize() {
+          DPR = Math.min(window.devicePixelRatio || 1, 2);
+          W = window.innerWidth; H = window.innerHeight;
+          canvas.width = Math.round(W * DPR);
+          canvas.height = Math.round(H * DPR);
+          canvas.style.width = W + "px";
+          canvas.style.height = H + "px";
+          ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+          CX = W / 2;
+          CY = H * 0.42;
+          SCALE = Math.min(W * 0.47, H * 0.355);
+        }
+        window.addEventListener("resize", resize);
+        resize();
+
+        function rand(a, b) { return a + Math.random() * (b - a); }
+        function pick(arr) { return arr[(Math.random() * arr.length) | 0]; }
+        function hsl(h, s, l) {
+          // returns [r,g,b]
+          h = ((h % 360) + 360) % 360 / 360; s /= 100; l /= 100;
+          var q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+          var p = 2 * l - q;
+          function f(t) {
+            if (t < 0) t += 1; if (t > 1) t -= 1;
+            if (t < 1 / 6) return p + (q - p) * 6 * t;
+            if (t < 1 / 2) return q;
+            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+            return p;
+          }
+          return [Math.round(f(h + 1 / 3) * 255), Math.round(f(h) * 255), Math.round(f(h - 1 / 3) * 255)];
+        }
+
+        /* ---------- shape samplers (unit space: x -1..1, y -1 top .. 1 bottom) ---------- */
+        var TIERS = [
+          { top: -0.80, bottom: -0.30, half: 0.33 },
+          { top: -0.54, bottom:  0.00, half: 0.47 },
+          { top: -0.24, bottom:  0.32, half: 0.61 },
+          { top:  0.06, bottom:  0.72, half: 0.77 }
+        ];
+        var tierWeights = TIERS.map(function (t) { return t.half * (t.bottom - t.top); });
+        var tierTotal = tierWeights.reduce(function (a, b) { return a + b; }, 0);
+        function sampleFoliage() {
+          var r = Math.random() * tierTotal, i = 0;
+          while (r > tierWeights[i]) { r -= tierWeights[i]; i++; }
+          var t = TIERS[i];
+          var s = Math.sqrt(Math.random());           // 0 at tier tip, 1 at tier base
+          var x = (Math.random() * 2 - 1) * t.half * s;
+          var y = t.top + s * (t.bottom - t.top);
+          return [x + rand(-0.012, 0.012), y + rand(-0.012, 0.012)];
+        }
+        function sampleStar() {
+          // filled 5-point star via rejection sampling
+          var cx = 0, cy = -0.93, R = 0.155, rIn = R * 0.46;
+          var pts = [];
+          for (var i = 0; i < 10; i++) {
+            var ang = -Math.PI / 2 + i * Math.PI / 5;
+            var rad = i % 2 === 0 ? R : rIn;
+            pts.push([cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad]);
+          }
+          for (var tries = 0; tries < 40; tries++) {
+            var x = rand(cx - R, cx + R), y = rand(cy - R, cy + R), inside = false;
+            for (var a = 0, b = 9; a < 10; b = a++) {
+              var xi = pts[a][0], yi = pts[a][1], xj = pts[b][0], yj = pts[b][1];
+              if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+            }
+            if (inside) return [x, y];
+          }
+          return [cx, cy];
+        }
+        function sampleTrunk() {
+          var y = rand(0.70, 0.96);
+          var half = 0.085 - (y - 0.70) * 0.03;
+          return [rand(-half, half), y];
+        }
+        function sampleGarland() {
+          // a swag of lights draped across the tree
+          var row = pick([0, 1, 2]);
+          var yBase = [-0.42, -0.08, 0.30][row];
+          var half = [0.40, 0.55, 0.70][row];
+          var u = Math.random() * 2 - 1;              // -1..1 across
+          var sag = 0.13 * (1 - u * u);               // dip in the middle
+          return [u * half + rand(-0.01, 0.01), yBase + sag + rand(-0.012, 0.012)];
+        }
+        function sampleHeart() {
+          // uniform fill of the implicit heart curve (x^2+y^2-1)^3 - x^2*y^3 <= 0,
+          // with some particles biased to the rim for a crisp edge
+          var rim = Math.random() < 0.3;
+          for (var tries = 0; tries < 80; tries++) {
+            var x = rand(-1.25, 1.25), y = rand(-1.15, 1.25);
+            var a = x * x + y * y - 1;
+            var f = a * a * a - x * x * y * y * y;
+            if (f <= 0 && (!rim || f > -0.22)) {
+              return [x * 0.71 + rand(-0.006, 0.006), -(y - 0.08) * 0.71 + rand(-0.006, 0.006)];
+            }
+          }
+          return [0, 0];
+        }
+
+        /* ---------- particles ---------- */
+        var ORNAMENT_COLORS = [
+          [255, 84, 112], [255, 196, 64], [84, 200, 255], [255, 140, 66],
+          [196, 140, 255], [255, 255, 255], [255, 105, 180]
+        ];
+        var particles = [];
+        function addParticle(treePos, treeColor, size, glow) {
+          var heartPos = sampleHeart();
+          var heartColor;
+          var roll = Math.random();
+          if (roll < 0.09) heartColor = hsl(rand(330, 350), 90, rand(86, 94));       // pale sparkle
+          else if (roll < 0.2) heartColor = hsl(rand(345, 358), 95, rand(62, 72));   // bright rose
+          else heartColor = hsl(rand(332, 350) - heartPos[1] * 6, rand(78, 95), rand(52, 70));
+          particles.push({
+            tx: treePos[0], ty: treePos[1], hx: heartPos[0], hy: heartPos[1],
+            tc: treeColor, hc: heartColor,
+            size: size, glow: glow,
+            phase: Math.random() * Math.PI * 2,
+            twinkle: rand(1.2, 3.2),
+            delay: Math.random(),
+            swirl: rand(-0.22, 0.22),
+            sx: rand(-1.6, 1.6), sy: rand(-1.3, 1.3)   // scattered start for the entrance
+          });
+        }
+        var i, p;
+        for (i = 0; i < 1750; i++) {                       // foliage
+          p = sampleFoliage();
+          var edge = Math.abs(p[0]);
+          addParticle(p, hsl(rand(120, 146), rand(62, 90), rand(19, 38) + edge * 7), rand(1.1, 2.3), false);
+        }
+        for (i = 0; i < 210; i++) {                        // ornaments on the branches
+          addParticle(sampleFoliage(), pick(ORNAMENT_COLORS), rand(1.6, 2.6), true);
+        }
+        for (i = 0; i < 150; i++) {                        // garland lights
+          addParticle(sampleGarland(), pick(ORNAMENT_COLORS), rand(1.4, 2.2), true);
+        }
+        for (i = 0; i < 130; i++) {                        // golden star
+          addParticle(sampleStar(), hsl(rand(42, 52), 100, rand(54, 68)), rand(1.3, 2.2), true);
+        }
+        for (i = 0; i < 140; i++) {                        // trunk
+          addParticle(sampleTrunk(), hsl(rand(22, 32), rand(50, 65), rand(11, 20)), rand(1.8, 2.8), false);
+        }
+        for (i = 0; i < 160; i++) {                        // extra bright foliage tips
+          p = sampleFoliage();
+          addParticle(p, hsl(rand(128, 150), rand(72, 95), rand(40, 55)), rand(1.1, 1.9), true);
+        }
+        // total: 2540 particles
+
+        /* ---------- background stars & snow ---------- */
+        var stars = [];
+        for (i = 0; i < 170; i++) {
+          stars.push({ x: Math.random(), y: Math.random() * 0.92, r: rand(0.5, 1.7), phase: rand(0, 6.28), speed: rand(0.6, 2.2) });
+        }
+        var snow = [];
+        var SNOW_COUNT = reduced ? 40 : 150;
+        for (i = 0; i < SNOW_COUNT; i++) {
+          snow.push({
+            x: Math.random(), y: Math.random(), r: rand(1, 3.2),
+            fall: rand(0.018, 0.055), sway: rand(0.4, 1.4), phase: rand(0, 6.28), alpha: rand(0.35, 0.95)
+          });
+        }
+        var bursts = [];
+
+        /* ---------- state & morph ---------- */
+        var mode = 0;               // 0 = tree, 1 = heart
+        var morph = 0;              // animated 0..1 toward mode
+        var morphFrom = 0, morphStart = 0;
+        var MORPH_MS = reduced ? 60 : 1650;
+        var introStart = performance.now();
+        var INTRO_MS = reduced ? 60 : 1900;
+        var textTimer = null;
+
+        function easeInOut(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+        function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+        function toggle() {
+          mode = mode === 0 ? 1 : 0;
+          morphFrom = morph;
+          morphStart = performance.now();
+          // sparkle burst from the centre
+          if (!reduced) {
+            for (var k = 0; k < 46; k++) {
+              var ang = Math.random() * Math.PI * 2, sp = rand(0.25, 1.15);
+              bursts.push({
+                x: CX + rand(-30, 30), y: CY + rand(-30, 30),
+                vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 0.25,
+                life: 1, decay: rand(0.008, 0.02), r: rand(1.2, 2.8),
+                color: mode === 1 ? "255,150,190" : "255,214,120"
+              });
+            }
+          }
+          titleEl.classList.add("fading");
+          hintEl.classList.add("fading");
+          clearTimeout(textTimer);
+          textTimer = setTimeout(function () {
+            if (mode === 1) {
+              titleEl.textContent = "愿你今晚睡个好觉，明天事事顺心 ❤️";
+              titleEl.classList.add("long");
+              hintEl.textContent = "再点一下，变回圣诞树";
+            } else {
+              titleEl.textContent = "平安夜快乐 🎄";
+              titleEl.classList.remove("long");
+              hintEl.textContent = "点一下屏幕";
+            }
+            titleEl.classList.remove("fading");
+            hintEl.classList.remove("fading");
+          }, reduced ? 30 : 430);
+        }
+        document.body.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          toggle();
+        });
+        document.body.addEventListener("keydown", function (e) {
+          if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); toggle(); }
+        });
+
+        function heartbeat(t) {
+          // gentle double-thump, ~1 beat per 1.15s
+          var phase = (t % 1.15) / 1.15;
+          var a = Math.exp(-Math.pow((phase - 0.12) / 0.07, 2));
+          var b = 0.55 * Math.exp(-Math.pow((phase - 0.30) / 0.06, 2));
+          return a + b;
+        }
+
+        var last = performance.now();
+        function frame(now) {
+          var dt = Math.min((now - last) / 1000, 0.05);
+          last = now;
+          var t = now / 1000;
+
+          // morph progress (global), per-particle stagger applied below
+          var mt = clamp01((now - morphStart) / MORPH_MS);
+          morph = morphFrom + (mode - morphFrom) * easeInOut(mt);
+          var intro = clamp01((now - introStart) / INTRO_MS);
+
+          /* sky */
+          var grad = ctx.createLinearGradient(0, 0, 0, H);
+          grad.addColorStop(0, "#03071c");
+          grad.addColorStop(0.45, "#081638");
+          grad.addColorStop(0.78, "#0d2450");
+          grad.addColorStop(1, "#14315f");
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, W, H);
+
+          /* moon */
+          var moonX = W * 0.84, moonY = H * 0.11, moonR = Math.min(W, H) * 0.045 + 12;
+          var moonGlow = ctx.createRadialGradient(moonX, moonY, moonR * 0.4, moonX, moonY, moonR * 4.2);
+          moonGlow.addColorStop(0, "rgba(255,244,200,0.28)");
+          moonGlow.addColorStop(1, "rgba(255,244,200,0)");
+          ctx.fillStyle = moonGlow;
+          ctx.beginPath(); ctx.arc(moonX, moonY, moonR * 4.2, 0, 6.2832); ctx.fill();
+          ctx.fillStyle = "#fdf3cf";
+          ctx.beginPath();
+          ctx.arc(moonX, moonY, moonR, -1.599, 2.613, false);
+          ctx.arc(moonX - moonR * 0.45, moonY - moonR * 0.25, moonR * 0.86, 2.073, -1.058, true);
+          ctx.closePath();
+          ctx.fill();
+
+          /* stars */
+          for (var s = 0; s < stars.length; s++) {
+            var st = stars[s];
+            var tw = reduced ? 0.75 : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * st.speed + st.phase));
+            ctx.globalAlpha = tw;
+            ctx.fillStyle = "#e8efff";
+            ctx.beginPath();
+            ctx.arc(st.x * W, st.y * H, st.r, 0, 6.2832);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+
+          /* snowy ground */
+          ctx.fillStyle = "rgba(215,232,255,0.08)";
+          ctx.beginPath();
+          ctx.ellipse(CX, H * 1.02, W * 0.72, H * 0.16, 0, 0, 6.2832);
+          ctx.fill();
+          ctx.fillStyle = "rgba(230,242,255,0.06)";
+          ctx.beginPath();
+          ctx.ellipse(CX - W * 0.34, H * 1.04, W * 0.5, H * 0.15, 0, 0, 6.2832);
+          ctx.fill();
+
+          /* soft glow behind the shape */
+          var glowColor = morph < 0.5 ? "70,220,150" : "255,90,150";
+          var glow = ctx.createRadialGradient(CX, CY, SCALE * 0.1, CX, CY, SCALE * 1.55);
+          glow.addColorStop(0, "rgba(" + glowColor + "," + (0.10 + 0.05 * Math.sin(t * 1.6)) + ")");
+          glow.addColorStop(1, "rgba(" + glowColor + ",0)");
+          ctx.fillStyle = glow;
+          ctx.fillRect(CX - SCALE * 1.6, CY - SCALE * 1.6, SCALE * 3.2, SCALE * 3.2);
+
+          /* particles */
+          var beat = reduced ? 0 : heartbeat(t) * morph;
+          var shapeScale = SCALE * (1 + beat * 0.045);
+          var floatY = reduced ? 0 : Math.sin(t * 1.1) * SCALE * 0.008 * morph;
+          ctx.globalCompositeOperation = "lighter";
+          for (var j = 0; j < particles.length; j++) {
+            var pt = particles[j];
+            // per-particle staggered morph
+            var local = clamp01((morph - pt.delay * 0.28) / 0.72);
+            var e = easeInOut(local);
+            var ux = pt.tx + (pt.hx - pt.tx) * e;
+            var uy = pt.ty + (pt.hy - pt.ty) * e;
+            // swirl arc while travelling
+            var arc = Math.sin(e * Math.PI);
+            ux += -uy * pt.swirl * arc * 0.55;
+            uy += ux * pt.swirl * arc * 0.35 - arc * 0.06;
+            // entrance: drift in from scattered sky positions
+            if (intro < 1) {
+              var il = easeInOut(clamp01((intro - pt.delay * 0.35) / 0.65));
+              ux = pt.sx + (ux - pt.sx) * il;
+              uy = pt.sy + (uy - pt.sy) * il;
+            }
+            // idle life: tree sway / heart shimmer
+            if (!reduced) {
+              ux += Math.sin(t * 0.9 + pt.phase + uy * 2.2) * 0.0045 * (1 - morph);
+              uy += Math.cos(t * 1.3 + pt.phase) * 0.0035;
+            }
+            var x = CX + ux * shapeScale;
+            var y = CY + uy * shapeScale + floatY;
+
+            var rC = Math.round(pt.tc[0] + (pt.hc[0] - pt.tc[0]) * e);
+            var gC = Math.round(pt.tc[1] + (pt.hc[1] - pt.tc[1]) * e);
+            var bC = Math.round(pt.tc[2] + (pt.hc[2] - pt.tc[2]) * e);
+            var twinkle = reduced ? 1 : 0.72 + 0.28 * Math.sin(t * pt.twinkle + pt.phase);
+            var radius = pt.size * (W < 480 ? 0.92 : 1.12) * (0.85 + 0.3 * twinkle) * (1 + beat * 0.12);
+
+            if (pt.glow) {
+              ctx.globalAlpha = 0.10 * twinkle;
+              ctx.fillStyle = "rgb(" + rC + "," + gC + "," + bC + ")";
+              ctx.beginPath();
+              ctx.arc(x, y, radius * 2.5, 0, 6.2832);
+              ctx.fill();
+            }
+            ctx.globalAlpha = 0.55 + 0.45 * twinkle;
+            ctx.fillStyle = "rgb(" + rC + "," + gC + "," + bC + ")";
+            ctx.beginPath();
+            ctx.arc(x, y, radius, 0, 6.2832);
+            ctx.fill();
+          }
+
+          /* sparkle bursts */
+          for (var bIdx = bursts.length - 1; bIdx >= 0; bIdx--) {
+            var bp = bursts[bIdx];
+            bp.x += bp.vx * dt * 160;
+            bp.y += bp.vy * dt * 160;
+            bp.vy += dt * 0.35;
+            bp.vx *= 0.985; bp.vy *= 0.985;
+            bp.life -= bp.decay;
+            if (bp.life <= 0) { bursts.splice(bIdx, 1); continue; }
+            ctx.globalAlpha = bp.life * 0.9;
+            ctx.fillStyle = "rgb(" + bp.color + ")";
+            ctx.beginPath();
+            ctx.arc(bp.x, bp.y, bp.r * bp.life + 0.4, 0, 6.2832);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = "source-over";
+
+          /* falling snow (in front) */
+          ctx.fillStyle = "#ffffff";
+          for (var f = 0; f < snow.length; f++) {
+            var fl = snow[f];
+            if (!reduced) {
+              fl.y += fl.fall * dt;
+              fl.x += Math.sin(t * fl.sway + fl.phase) * 0.00035;
+              if (fl.y > 1.02) { fl.y = -0.02; fl.x = Math.random(); }
+              if (fl.x > 1.02) fl.x = -0.02;
+              if (fl.x < -0.02) fl.x = 1.02;
+            }
+            ctx.globalAlpha = fl.alpha;
+            ctx.beginPath();
+            ctx.arc(fl.x * W, fl.y * H, fl.r, 0, 6.2832);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      })();
+    </script>
+  </body>
+</html>
